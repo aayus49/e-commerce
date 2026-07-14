@@ -6,9 +6,18 @@ const authenticate = require('../middleware/authenticate')
 const router = express.Router()
 const prisma = new PrismaClient()
 
+async function releaseReservedStock(items) {
+  try {
+    await axios.post(`${process.env.PRODUCT_SERVICE_URL}/api/products/release-stock`, { items })
+  } catch (err) {
+    console.error('Failed to release reserved stock:', err.message)
+  }
+}
+
 // POST /api/orders  — place order from current cart
 router.post('/', authenticate, async (req, res) => {
   const userId = req.user.userId
+  let reservedItems = null
 
   try {
     const cart = await prisma.cart.findUnique({
@@ -21,6 +30,15 @@ router.post('/', authenticate, async (req, res) => {
     }
 
     const total = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0)
+    const stockItems = cart.items.map((item) => ({
+      productId: item.productId,
+      quantity: item.quantity,
+    }))
+
+    await axios.post(`${process.env.PRODUCT_SERVICE_URL}/api/products/reserve-stock`, {
+      items: stockItems,
+    })
+    reservedItems = stockItems
 
     // Create the order and its items in a transaction
     const order = await prisma.$transaction(async (tx) => {
@@ -62,6 +80,18 @@ router.post('/', authenticate, async (req, res) => {
 
     res.status(201).json(order)
   } catch (err) {
+    if (reservedItems) {
+      await releaseReservedStock(reservedItems)
+    }
+
+    if (err.response?.status === 404) {
+      return res.status(404).json({ error: err.response.data?.error || 'Product not found' })
+    }
+
+    if (err.response?.status === 409) {
+      return res.status(409).json({ error: err.response.data?.error || 'Insufficient stock' })
+    }
+
     console.error('Place order error:', err)
     res.status(500).json({ error: 'Internal server error' })
   }

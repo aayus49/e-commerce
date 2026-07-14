@@ -53,9 +53,14 @@ router.post('/items', authenticate, async (req, res) => {
     const existing = cart.items.find((i) => i.productId === productId)
 
     if (existing) {
+      const newQuantity = existing.quantity + quantity
+      if (product.stock < newQuantity) {
+        return res.status(400).json({ error: 'Insufficient stock' })
+      }
+
       const updated = await prisma.cartItem.update({
         where: { id: existing.id },
-        data: { quantity: existing.quantity + quantity },
+        data: { quantity: newQuantity },
       })
       return res.json(updated)
     }
@@ -88,6 +93,25 @@ router.put('/items/:itemId', authenticate, async (req, res) => {
   }
 
   try {
+    const existing = await prisma.cartItem.findFirst({
+      where: {
+        id: req.params.itemId,
+        cart: { userId: req.user.userId },
+      },
+    })
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Cart item not found' })
+    }
+
+    const { data: product } = await axios.get(
+      `${process.env.PRODUCT_SERVICE_URL}/api/products/${existing.productId}`
+    )
+
+    if (product.stock < quantity) {
+      return res.status(400).json({ error: 'Insufficient stock' })
+    }
+
     const item = await prisma.cartItem.update({
       where: { id: req.params.itemId },
       data: { quantity },
@@ -101,7 +125,18 @@ router.put('/items/:itemId', authenticate, async (req, res) => {
 // DELETE /api/cart/items/:itemId  — remove an item
 router.delete('/items/:itemId', authenticate, async (req, res) => {
   try {
-    await prisma.cartItem.delete({ where: { id: req.params.itemId } })
+    const item = await prisma.cartItem.findFirst({
+      where: {
+        id: req.params.itemId,
+        cart: { userId: req.user.userId },
+      },
+    })
+
+    if (!item) {
+      return res.status(404).json({ error: 'Cart item not found' })
+    }
+
+    await prisma.cartItem.delete({ where: { id: item.id } })
     res.json({ message: 'Item removed' })
   } catch (err) {
     res.status(500).json({ error: 'Internal server error' })
